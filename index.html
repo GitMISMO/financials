@@ -3,6 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page safety list (Content-Security-Policy; To Rock Solid money-csp, CN-236, Dec 6, 2026): the
+     only places this page may load code, styles, fonts and pictures from, and send data to. Everything
+     comes from resources.mismo.org itself, the save relay, the Power Automate flow that fetches old
+     invoice files (*.environment.api.powerplatform.com, *.logic.azure.com) and Google's fonts. The
+     application arrives through the relay as local blob: files, so blob: is allowed for its scripts,
+     styles and file views; 'unsafe-inline' is needed because the application runs inline scripts. An
+     injected script can't load code from anywhere else or send records anywhere else.
+     A new place must be added here AND in financials-data tools/csp.mjs, whose check fails without it. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' blob: https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://resources.mismo.org; connect-src 'self' blob: data: https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws https://*.environment.api.powerplatform.com https://*.logic.azure.com; frame-src 'self' blob: data:; worker-src 'self' blob:; media-src 'self' blob: data:; object-src 'self' blob:; base-uri 'self'; form-action 'self'">
 <!-- the page's own font, so the opening card looks the same before and after the page arrives -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
