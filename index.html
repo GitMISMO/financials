@@ -210,17 +210,51 @@
       }) : (man.files || []).map(function(f){
         return { path:f.path, bytes:f.bytes, take:function(bytes){ got[f.path] = bytes; } };
       });
+      /* A pack kept on this computer from an earlier open is used only when the manifest names
+         its sha256 and the kept bytes hash to exactly that; otherwise it is read through the relay
+         as before, and kept for next time (shim.js, "kept on this computer", 6 December 2026). */
+      var keep = window.__mmKeep, kept = {}, stats = keep ? keep.stats : {};
+      var canHash = !!(window.crypto && crypto.subtle && window.TextDecoder);
+      function hex(buf){ var a = new Uint8Array(buf), s = ''; for(var q = 0; q < a.length; q++) s += (a[q] < 16 ? '0' : '') + a[q].toString(16); return s; }
+      function hashOf(bytes){ return crypto.subtle.digest('SHA-256', bytes).then(hex); }
+      function keptPack(j){
+        var k = kept[j.path];
+        if(!canHash || !j.sha || !k || k.sha256 !== j.sha || !(k.bytes instanceof ArrayBuffer) || k.bytes.byteLength !== j.bytes) return Promise.resolve(null);
+        return hashOf(k.bytes).then(function(h){ return h === j.sha ? new Uint8Array(k.bytes) : null; }, function(){ return null; });
+      }
+      function keepPack(j, bytes){
+        if(!keep || !canHash || !j.sha) return;
+        hashOf(bytes).then(function(h){
+          if(h !== j.sha) return;      /* the pack and the manifest were read across a change: not kept */
+          var put = {}; put[j.path] = { sha256:h, bytes:bytes.slice().buffer };
+          return keep.put('app', put);
+        }).catch(function(){});
+      }
+      jobs.forEach(function(j, n){ j.sha = man.packs && man.packs[n] && man.packs[n].sha256 || ''; });
       var i = 0;
       function next(){
         if(i >= jobs.length) return Promise.resolve();
         var j = jobs[i++];
-        return R.readApp('app/' + j.path).then(function(bytes){
-          if(typeof j.bytes === 'number' && bytes.length !== j.bytes) throw new Error(j.path + ' arrived with ' + bytes.length + ' bytes, not ' + j.bytes + '.');
+        return keptPack(j).then(function(have){
+          if(have){ stats.keptPacks = (stats.keptPacks || 0) + 1; return have; }
+          return R.readApp('app/' + j.path).then(function(bytes){
+            if(typeof j.bytes === 'number' && bytes.length !== j.bytes) throw new Error(j.path + ' arrived with ' + bytes.length + ' bytes, not ' + j.bytes + '.');
+            stats.readPacks = (stats.readPacks || 0) + 1; keepPack(j, bytes); return bytes;
+          });
+        }).then(function(bytes){
           j.take(bytes); done++; appFrac = done / jobs.length; progress(appFrac);
         }).then(next);
       }
-      var lanes = []; for(var k = 0; k < Math.min(6, jobs.length); k++) lanes.push(next());
-      return Promise.all(lanes).then(function(){
+      var lanes = [];
+      return (keep ? keep.ready() : Promise.resolve(false)).then(function(ok){
+        if(!ok) return;
+        return Promise.race([keep.getAll('app'), new Promise(function(r){ setTimeout(r, 2000); })]).then(function(all){ kept = all || {}; }, function(){});
+      }).then(function(){
+        for(var k = 0; k < Math.min(6, jobs.length); k++) lanes.push(next());
+        /* packs no longer in the manifest are not kept */
+        if(keep && man.packs) Object.keys(kept).forEach(function(n){ if(!man.packs.some(function(p){ return p.path === n; })) keep.put('app', {}, [n]).catch(function(){}); });
+        return Promise.all(lanes);
+      }).then(function(){
         Object.keys(pieces).forEach(function(p){
           var x = pieces[p], n = 0, at = 0;
           for(var k = 0; k < x.n; k++){ if(!x.list[k]) throw new Error(p + ' is missing a piece.'); n += x.list[k].length; }

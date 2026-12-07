@@ -56,6 +56,119 @@
     } catch (e) {}
   })();
 
+  /* ---------- kept on this computer between opens (Jonna, 6 December 2026) ----------
+     Every open used to read the whole page (four packs, about 6 MB) and every record file
+     (about twenty, about 7 MB) through the relay, about thirty GitHub requests, and every MISMO
+     tool and job shares one GitHub allowance of 5,000 requests an hour. On 6 December it ran out
+     (0 left at 4:28 PM Mountain) and MISMO Money was slow to open. Now this browser keeps what it
+     read, in its own storage (IndexedDB "mismo-money-kept"), and an open reads only:
+       - the index, then only the record files whose version (rev and bytes in the index) moved;
+       - the manifest, then only the packs whose sha256 moved (each kept pack is hashed again
+         before it is used, so a changed or damaged copy is never run).
+     Nothing is shown until every record is in, exactly as before. What is kept belongs to the
+     person signed in: it is wiped when they sign out and before anyone else's open uses it.
+     If the browser can't keep things (private window, storage off), the page reads everything,
+     as before. KEEP_RECORDS false keeps only the page's code. */
+  var KEEP_DB = 'mismo-money-kept', KEEP_RECORDS = true, KEEP_WAIT = 2000;
+  var keepDb = null, keepOk = null;
+  function within(p, ms, fallback) {
+    return Promise.race([p.catch(function () { return fallback; }), new Promise(function (r) { setTimeout(function () { r(fallback); }, ms); })]);
+  }
+  function kdb() {
+    if (!keepDb) {
+      keepDb = new Promise(function (res, rej) {
+        if (!window.indexedDB) { rej(new Error('no storage')); return; }
+        var r = indexedDB.open(KEEP_DB, 1);
+        r.onupgradeneeded = function () { ['meta', 'records', 'app'].forEach(function (n) { if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n); }); };
+        r.onsuccess = function () { res(r.result); };
+        r.onerror = function () { rej(r.error || new Error('storage refused')); };
+        r.onblocked = function () { rej(new Error('storage blocked')); };
+      });
+      keepDb.catch(function () {});
+    }
+    return keepDb;
+  }
+  function kTx(stores, mode, fn) {
+    return kdb().then(function (db) {
+      return new Promise(function (res, rej) {
+        var t = db.transaction(stores, mode), out;
+        t.oncomplete = function () { res(out); };
+        t.onerror = t.onabort = function () { rej(t.error || new Error('storage error')); };
+        out = fn(t);
+      });
+    });
+  }
+  function kGetAll(store) {
+    return kTx([store], 'readonly', function (t) {
+      var all = {}, c = t.objectStore(store).openCursor();
+      c.onsuccess = function () { var cur = c.result; if (cur) { all[cur.key] = cur.value; cur.continue(); } };
+      return all;
+    });
+  }
+  function kPut(store, put, drop) {
+    return kTx([store], 'readwrite', function (t) {
+      var s = t.objectStore(store);
+      Object.keys(put || {}).forEach(function (k) { s.put(put[k], k); });
+      (drop || []).forEach(function (k) { s.delete(k); });
+    });
+  }
+  /* signing out: nothing more is kept until the next sign-in, and what was kept goes */
+  function kWipe() { keepOk = null; return kClear(); }
+  function kClear() {
+    KEPT = {};
+    return kTx(['meta', 'records', 'app'], 'readwrite', function (t) {
+      ['meta', 'records', 'app'].forEach(function (n) { t.objectStore(n).clear(); });
+    });
+  }
+  /* true once what is kept belongs to this person (wiped first if it was someone else's) */
+  function keepFor(email) {
+    if (!keepOk) {
+      email = String(email || '').toLowerCase();
+      keepOk = within(kTx(['meta'], 'readonly', function (t) {
+        var o = {}, r = t.objectStore('meta').get('owner'); r.onsuccess = function () { o.v = r.result; }; return o;
+      }).then(function (o) {
+        if (!email) return false;
+        if (o.v === email) return true;
+        return kClear().then(function () { return kPut('meta', { owner: email }); }).then(function () { return true; });
+      }), KEEP_WAIT, false);
+    }
+    return keepOk;
+  }
+  var KEPT = {};             /* record file name -> "rev:bytes" of the copy kept on this computer */
+  var keepT = null;
+  function keptRecords() {
+    if (!KEEP_RECORDS || !keepOk) return Promise.resolve({});
+    return keepOk.then(function (ok) { return ok ? within(kGetAll('records'), KEEP_WAIT, {}) : {}; });
+  }
+  /* after the records change (an open, someone's save, this page's save), keep the files that moved */
+  function keepLater() {
+    if (!KEEP_RECORDS || !keepOk) return;
+    if (keepT) return;         /* one is on its way: it keeps whatever is newest when it runs */
+    keepT = setTimeout(function () {
+      keepT = null;
+      keepOk.then(function (ok) {
+        if (!ok || !IDX) return;
+        var put = {}, drop = [], idx = IDX, files = FILES;
+        Object.keys(idx.files).forEach(function (n) {
+          var f = idx.files[n], x = files[n], sig = f.rev + ':' + f.bytes;
+          if (!x || x.unread || KEPT[n] === sig) return;
+          put[n] = { rev: f.rev, bytes: f.bytes, text: JSON.stringify(x.docs) };
+        });
+        Object.keys(KEPT).forEach(function (n) { if (!idx.files[n]) drop.push(n); });
+        if (!Object.keys(put).length && !drop.length) return;
+        return kPut('records', put, drop).then(function () {
+          Object.keys(put).forEach(function (n) { KEPT[n] = put[n].rev + ':' + put[n].bytes; });
+          drop.forEach(function (n) { delete KEPT[n]; });
+        });
+      }).catch(function () {});
+    }, 3000);
+  }
+  window.__mmKeep = {
+    ready: function () { return keepOk || Promise.resolve(false); },
+    getAll: kGetAll, put: kPut, wipe: kWipe,
+    stats: { keptFiles: 0, readFiles: 0, keptPacks: 0, readPacks: 0 }
+  };
+
   function RS() { return window.ResourcesSession || null; }
   function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
   function err(code, message, status) { var e = new Error(message || code); e.code = code; e.status = status || 0; return e; }
@@ -120,12 +233,21 @@
     return { rev: Number(d.rev) || 0, files: d.files && typeof d.files === 'object' ? d.files : {}, docs: d.docs && typeof d.docs === 'object' ? d.docs : {} };
   }
   function normFile(d) { return { docs: d && d.docs && typeof d.docs === 'object' ? d.docs : {} }; }
+  /* a file the relay had nothing for is not kept on this computer */
+  function readFile(d) { var f = normFile(d); if (!d) f.unread = true; return f; }
   function loadAll() {
-    return readData('index').then(function (d) {
-      var idx = normIndex(d);
-      return readMany(Object.keys(idx.files)).then(function (got) {
-        var files = {};
-        Object.keys(idx.files).forEach(function (n) { files[n] = normFile(got[n]); });
+    return Promise.all([readData('index'), keptRecords()]).then(function (a) {
+      var idx = normIndex(a[0]), kept = a[1] || {}, files = {}, need = [];
+      Object.keys(idx.files).forEach(function (n) {
+        var k = kept[n], f = idx.files[n];
+        if (k && k.rev === f.rev && k.bytes === f.bytes && typeof k.text === 'string') {
+          try { files[n] = { docs: JSON.parse(k.text) }; KEPT[n] = f.rev + ':' + f.bytes; return; } catch (e) {}
+        }
+        need.push(n);
+      });
+      window.__mmKeep.stats.keptFiles = Object.keys(files).length; window.__mmKeep.stats.readFiles = need.length;
+      return readMany(need).then(function (got) {
+        need.forEach(function (n) { files[n] = readFile(got[n]); });
         IDX = idx; FILES = files; rebuild();
       });
     });
@@ -140,7 +262,7 @@
       });
       return readMany(moved).then(function (got) {
         var files = {};
-        Object.keys(idx.files).forEach(function (n) { files[n] = moved.indexOf(n) >= 0 ? normFile(got[n]) : FILES[n]; });
+        Object.keys(idx.files).forEach(function (n) { files[n] = moved.indexOf(n) >= 0 ? readFile(got[n]) : FILES[n]; });
         IDX = idx; FILES = files; HEAD = null;
         rebuild();
         return true;
@@ -160,6 +282,7 @@
       if (f && f.docs[p] !== undefined) SERVER[p] = f.docs[p];
     });
     rebuildView();
+    keepLater();
   }
   /* ---------- saving only what was changed (November 5, 2026) ----------
      A save of a whole record used to be sent again, whole, after a 409, so it could put back
@@ -710,6 +833,8 @@
     rs.requireAccess(PROJECT, { toolName: TOOL }).then(function () {
       if (ready) return;
       window.MM_GATE && window.MM_GATE('loading');
+      var who = rs.current && rs.current();
+      keepFor(who && who.email);
       /* the page's own files are read alongside the records, not after them (index.html) */
       if (window.MM_PREFETCH) window.MM_PREFETCH().catch(function () {});
       return loadAll().then(function () {
@@ -737,6 +862,8 @@
   function onSession() {
     var s = RS() && RS().current(), w = s ? String(s.email || '').toLowerCase() : null;
     if (ready && who0 && w && w !== who0) { location.reload(); return; }
+    /* signed out: what this browser kept of MISMO Money goes too */
+    if (!w && who0) kWipe().catch(function () {});
     if (w) who0 = w;
     if (!ready) start(); else resumeWrites();
   }
