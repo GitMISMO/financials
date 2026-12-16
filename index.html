@@ -248,7 +248,9 @@
       var lanes = [];
       return (keep ? keep.ready() : Promise.resolve(false)).then(function(ok){
         if(!ok) return;
-        return Promise.race([keep.getAll('app'), new Promise(function(r){ setTimeout(r, 2000); })]).then(function(all){ kept = all || {}; }, function(){});
+        /* waits as long as the shim does for what was kept (KEEP_WAIT); if it runs out, the stats say so */
+        var got = false;
+        return Promise.race([keep.getAll('app').then(function(all){ got = true; return all; }), new Promise(function(r){ setTimeout(function(){ if(!got) stats.packsWaitedOut = true; r(); }, keep.wait || 10000); })]).then(function(all){ kept = all || {}; }, function(){});
       }).then(function(){
         for(var k = 0; k < Math.min(6, jobs.length); k++) lanes.push(next());
         /* packs no longer in the manifest are not kept */

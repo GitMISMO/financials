@@ -69,7 +69,11 @@
      person signed in: it is wiped when they sign out and before anyone else's open uses it.
      If the browser can't keep things (private window, storage off), the page reads everything,
      as before. KEEP_RECORDS false keeps only the page's code. */
-  var KEEP_DB = 'mismo-money-kept', KEEP_RECORDS = true, KEEP_WAIT = 2000;
+  /* KEEP_WAIT: how long an open waits for what this browser kept before reading through the relay
+     instead. 2 seconds was too short on a slow or busy computer (Dec 15 and 16, 2026: GitHub's check
+     machines ran past it and read all four packs again); reading through the relay takes longer than
+     this anyway, so waiting longer never makes an open slower than reading everything. */
+  var KEEP_DB = 'mismo-money-kept', KEEP_RECORDS = true, KEEP_WAIT = 10000;
   var keepDb = null, keepOk = null;
   function within(p, ms, fallback) {
     return Promise.race([p.catch(function () { return fallback; }), new Promise(function (r) { setTimeout(function () { r(fallback); }, ms); })]);
@@ -166,7 +170,8 @@
   window.__mmKeep = {
     ready: function () { return keepOk || Promise.resolve(false); },
     getAll: kGetAll, put: kPut, wipe: kWipe,
-    stats: { keptFiles: 0, readFiles: 0, keptPacks: 0, readPacks: 0 }
+    wait: KEEP_WAIT,
+    stats: { keptFiles: 0, readFiles: 0, keptPacks: 0, readPacks: 0, packsWaitedOut: false }
   };
 
   function RS() { return window.ResourcesSession || null; }
